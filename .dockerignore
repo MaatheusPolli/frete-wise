@@ -1,0 +1,15 @@
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!apps/
+!apps/web/
+!apps/web/package.json
+!apps/api/
+!apps/api/package.json
+!apps/api/tsconfig*.json
+!apps/api/src/
+!apps/api/src/**
+!apps/api/data/
+!apps/api/data/transportadora-sul.csv
+!apps/api/Dockerfile
