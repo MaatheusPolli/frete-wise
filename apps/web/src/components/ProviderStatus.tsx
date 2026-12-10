@@ -12,11 +12,17 @@ export function ProviderStatus({ refreshKey }: { refreshKey: number }) {
   const [error, setError] = useState(false);
 
   useEffect(() => {
+    let started = 0;
+    let applied = 0;
     let active = true;
-    const load = () =>
-      getProviders()
-        .then((p) => active && (setProviders(p), setError(false)))
-        .catch(() => active && setError(true));
+    const load = async () => {
+      const request = ++started;
+      const status = await getProviders().catch(() => null);
+      if (!active || request <= applied) return;
+      applied = request;
+      if (status) setProviders(status);
+      setError(status === null);
+    };
     load();
     const id = setInterval(load, 5000);
     return () => {

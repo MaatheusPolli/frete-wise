@@ -32,6 +32,27 @@ export interface QuotationResult {
   cached: boolean;
 }
 
+export interface QuotationRecord extends Pick<QuotationResult, 'correlationId' | 'offers' | 'failures' | 'cached'> {
+  originCep: string;
+  destinationCep: string;
+  cheapestCents: number | null;
+  durationMs: number;
+  createdAt: string;
+}
+
+export async function getQuotationHistory(limit: number, offset: number, signal: AbortSignal):
+Promise<{ total: number; items: QuotationRecord[] }> {
+  const res = await fetch(`${API_URL}/cotacoes?limit=${limit}&offset=${offset}`, { signal });
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return res.json();
+}
+
+export async function getQuotationDraft(id: string): Promise<QuoteBody> {
+  const res = await fetch(`${API_URL}/cotacoes/${encodeURIComponent(id)}`);
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return (await res.json()).draft;
+}
+
 export interface ProviderStatus {
   id: string;
   state: 'closed' | 'open' | 'half-open';
@@ -72,6 +93,13 @@ export interface ContractBody extends QuoteBody {
   service: string;
   sender: Party;
   recipient: Party;
+  expectedPrice?: number;
+}
+
+export class PriceChangedError extends Error {
+  constructor(readonly offer: Offer) {
+    super('O preço da oferta mudou.');
+  }
 }
 
 export interface Shipment {
@@ -99,12 +127,16 @@ async function errorMessage(res: Response): Promise<string> {
   return err.issues?.map((i: { message: string }) => i.message).join('; ') ?? err.message ?? `Erro ${res.status}`;
 }
 
-export async function postShipment(body: ContractBody): Promise<Shipment> {
+export async function postShipment(body: ContractBody, key?: string): Promise<Shipment> {
   const res = await fetch(`${API_URL}/envios`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...(key ? { 'idempotency-key': key } : {}) },
     body: JSON.stringify(body),
   });
+  if (res.status === 409) {
+    const conflict = await res.clone().json().catch(() => null);
+    if (conflict?.error === 'PRICE_CHANGED' && conflict.offer) throw new PriceChangedError(conflict.offer);
+  }
   if (!res.ok) throw new Error(await errorMessage(res));
   return res.json();
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiUrl, getTracking, type Shipment, type Tracking } from '../api';
 
 const STATUS_LABEL: Record<Tracking['status'], string> = {
@@ -15,14 +15,17 @@ export function TrackingPanel({ shipment, lookup }: { shipment: Shipment | null;
   const [code, setCode] = useState('');
   const [tracking, setTracking] = useState<Tracking | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latestRequest = useRef(0);
 
   async function load(c: string) {
+    const request = ++latestRequest.current;
     setError(null);
+    setTracking(null);
     try {
-      setTracking(await getTracking(c));
+      const result = await getTracking(c);
+      if (request === latestRequest.current) setTracking(result);
     } catch (e) {
-      setTracking(null);
-      setError(e instanceof Error ? e.message : String(e));
+      if (request === latestRequest.current) setError(e instanceof Error ? e.message : String(e));
     }
   }
 

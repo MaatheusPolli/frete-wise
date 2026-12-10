@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
-  postQuote, postShipment, type Offer, type Party, type QuoteBody, type QuotationResult, type Shipment,
+  getQuotationDraft, postQuote, postShipment, PriceChangedError, type Offer, type Party, type QuoteBody, type QuotationResult, type Shipment,
 } from './api';
 import { QuoteForm } from './components/QuoteForm';
 import { OfferTable } from './components/OfferTable';
@@ -8,6 +8,7 @@ import { ProviderStatus } from './components/ProviderStatus';
 import { ContractForm } from './components/ContractForm';
 import { TrackingPanel } from './components/TrackingPanel';
 import { ShipmentHistory } from './components/ShipmentHistory';
+import { QuotationHistory } from './components/QuotationHistory';
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -19,14 +20,40 @@ export default function App() {
   const [elapsed, setElapsed] = useState<number | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [selected, setSelected] = useState<Offer | null>(null);
+  const [previousPrice, setPreviousPrice] = useState<number | null>(null);
+  const [draft, setDraft] = useState<{ body: QuoteBody; revision: number }>();
+  const [reusing, setReusing] = useState(false);
   const [contracting, setContracting] = useState(false);
+  const contractAttempt = useRef<{ payload: string; key: string } | null>(null);
   const [shipment, setShipment] = useState<Shipment | null>(null);
+  const [shipmentRefreshKey, setShipmentRefreshKey] = useState(0);
   const [lookup, setLookup] = useState<{ code: string; nonce: number } | undefined>();
+
+  function chooseOffer(offer: Offer | null) {
+    setPreviousPrice(null);
+    setSelected(offer);
+  }
+
+  async function reuseQuotation(id: string) {
+    setReusing(true);
+    setError(null);
+    try {
+      const body = await getQuotationDraft(id);
+      setDraft((current) => ({ body, revision: (current?.revision ?? 0) + 1 }));
+      setResult(null);
+      chooseOffer(null);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setReusing(false);
+    }
+  }
 
   async function handleSubmit(body: QuoteBody) {
     setLoading(true);
     setError(null);
-    setSelected(null);
+    chooseOffer(null);
+    setResult(null);
     const t0 = performance.now();
     try {
       setResult(await postQuote(body));
@@ -45,10 +72,25 @@ export default function App() {
     setContracting(true);
     setError(null);
     try {
-      setShipment(await postShipment({ ...lastBody, providerId: selected.providerId, service: selected.service, sender, recipient }));
-      setSelected(null);
+      const body = { ...lastBody, providerId: selected.providerId, service: selected.service, sender, recipient };
+      const payload = JSON.stringify(body);
+      if (contractAttempt.current?.payload !== payload) {
+        const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+        contractAttempt.current = { payload, key };
+      }
+      setShipment(await postShipment({ ...body, expectedPrice: selected.price }, contractAttempt.current.key));
+      contractAttempt.current = null;
+      setShipmentRefreshKey((key) => key + 1);
+      setRefreshKey((key) => key + 1);
+      chooseOffer(null);
     } catch (e) {
-      setError(message(e));
+      if (e instanceof PriceChangedError) {
+        setPreviousPrice(selected.price);
+        setSelected(e.offer);
+        setRefreshKey((key) => key + 1);
+      } else {
+        setError(message(e));
+      }
     } finally {
       setContracting(false);
     }
@@ -62,14 +104,22 @@ export default function App() {
       </header>
       <div className="grid gap-6 lg:grid-cols-[1fr_280px]">
         <div className="space-y-6">
-          <QuoteForm onSubmit={handleSubmit} loading={loading} />
-          {error && <div className="rounded-md border border-red-300 bg-red-50 p-3 text-red-800">{error}</div>}
-          {result && <OfferTable result={result} elapsedMs={elapsed} onContract={setSelected} />}
-          {selected && (
-            <ContractForm offer={selected} loading={contracting} onSubmit={handleContract} onCancel={() => setSelected(null)} />
+          <fieldset disabled={contracting || reusing}>
+            <QuoteForm key={draft?.revision ?? 0} draft={draft?.body} onSubmit={handleSubmit} loading={loading} />
+          </fieldset>
+          {error && <div role="alert" className="rounded-md border border-red-300 bg-red-50 p-3 text-red-800">{error}</div>}
+          {result && (
+            <fieldset disabled={contracting || reusing} className="min-w-0">
+              <OfferTable result={result} elapsedMs={elapsed} onContract={chooseOffer} />
+            </fieldset>
           )}
+          {selected && (
+            <ContractForm offer={selected} previousPrice={previousPrice} loading={contracting || reusing}
+              onSubmit={handleContract} onCancel={() => chooseOffer(null)} />
+          )}
+          <QuotationHistory refreshKey={refreshKey} onReuse={reuseQuotation} reuseDisabled={loading || contracting || reusing} />
           <TrackingPanel shipment={shipment} lookup={lookup} />
-          <ShipmentHistory refreshKey={shipment ? 1 + refreshKey : refreshKey} onTrack={(code) => setLookup((l) => ({ code, nonce: (l?.nonce ?? 0) + 1 }))} />
+          <ShipmentHistory refreshKey={shipmentRefreshKey} onTrack={(code) => setLookup((l) => ({ code, nonce: (l?.nonce ?? 0) + 1 }))} />
         </div>
         <ProviderStatus refreshKey={refreshKey} />
       </div>

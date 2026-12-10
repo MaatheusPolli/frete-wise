@@ -1,28 +1,45 @@
+import { useState } from 'react';
 import { formatMoney, type Offer, type QuotationResult } from '../api';
 
 interface Props {
   result: QuotationResult;
   elapsedMs: number | null;
   onContract?: (offer: Offer) => void;
+  title?: string;
 }
+
+const byPrice = (a: Offer, b: Offer) => a.price - b.price || a.deadlineDays - b.deadlineDays;
+const byDeadline = (a: Offer, b: Offer) => a.deadlineDays - b.deadlineDays || a.price - b.price;
 
 const Badge = ({ children, color }: { children: string; color: string }) => (
   <span className={`ml-2 rounded-full px-2 py-0.5 text-xs font-semibold ${color}`}>{children}</span>
 );
 
-export function OfferTable({ result, elapsedMs, onContract }: Props) {
+export function OfferTable({ result, elapsedMs, onContract, title = 'Opções de frete' }: Props) {
+  const [sort, setSort] = useState('original');
+  const offers = sort === 'original' ? result.offers : [...result.offers].sort(sort === 'price' ? byPrice : byDeadline);
   const is = (pick: QuotationResult['cheapest'], o: { providerId: string; service: string }) =>
     pick?.providerId === o.providerId && pick.service === o.service;
 
   return (
     <section className="rounded-lg bg-white p-5 shadow-sm ring-1 ring-slate-200">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-lg font-semibold">Opções de frete</h2>
+        <h2 className="text-lg font-semibold">{title}</h2>
         <span className="text-xs text-slate-500">
           {elapsedMs !== null && `${elapsedMs} ms · `}
           {result.cached ? 'do cache · ' : ''}id {result.correlationId.slice(0, 8)}
         </span>
       </div>
+      {offers.length > 1 && (
+        <label className="mb-3 flex items-center gap-2 text-sm text-slate-600">
+          Ordenar ofertas por
+          <select value={sort} onChange={(event) => setSort(event.target.value)} className="rounded-md border border-slate-300 px-2 py-1">
+            <option value="original">Ordem da cotação</option>
+            <option value="price">Menor preço</option>
+            <option value="deadline">Menor prazo</option>
+          </select>
+        </label>
+      )}
 
       {result.offers.length === 0 ? (
         <p className="text-slate-500">Nenhuma opção disponível para esta rota.</p>
@@ -39,7 +56,7 @@ export function OfferTable({ result, elapsedMs, onContract }: Props) {
               </tr>
             </thead>
             <tbody>
-              {result.offers.map((o) => (
+              {offers.map((o) => (
                 <tr key={`${o.providerId}-${o.service}`} className="border-t border-slate-100 align-top">
                   <td className="py-2 font-medium">{o.providerId}</td>
                   <td>
