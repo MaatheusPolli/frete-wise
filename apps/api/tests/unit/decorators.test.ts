@@ -11,6 +11,16 @@ import { request } from '../fixtures/factories.js';
 const fake = (impl: ShippingProvider['quote'], id = 'fake'): ShippingProvider => ({ id, cubicFactor: 6000, quote: impl });
 
 describe('withTimeout', () => {
+  it('ignora sinal já cancelado sem chamar o provedor nem abrir o circuito', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const quote = vi.fn(async () => []);
+    const breaker = new CircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 1000 });
+    const provider = withBreaker(withTimeout(fake(quote), 500), breaker);
+    await expect(provider.quote(request(), { signal: controller.signal })).rejects.toMatchObject({ cancelled: true });
+    expect(quote).not.toHaveBeenCalled();
+    expect(breaker.getState()).toBe('closed');
+  });
   it('rejeita com TimeoutError e aborta o sinal', async () => {
     let signal: AbortSignal | undefined;
     const p = withTimeout(fake((_r, ctx) => { signal = ctx?.signal; return new Promise(() => {}); }), 20);
@@ -44,6 +54,20 @@ describe('withBreaker', () => {
     const p = withBreaker(fake(async () => { throw new ProviderError('fake', 'x', 'UNSUPPORTED_ROUTE'); }), b);
     await expect(p.quote(request())).rejects.toThrow();
     expect(b.getState()).toBe('closed');
+  });
+  it('libera uma tentativa meio-aberta interrompida pelo orçamento da cotação', async () => {
+    let now = 0;
+    const breaker = new CircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 50, now: () => now });
+    const impl = vi.fn<ShippingProvider['quote']>()
+      .mockRejectedValueOnce(new TimeoutError('fake', 10, true))
+      .mockResolvedValueOnce([]);
+    const provider = withBreaker(fake(impl), breaker);
+    breaker.onFailure();
+    now = 50;
+    await expect(provider.quote(request())).rejects.toBeInstanceOf(TimeoutError);
+    expect(breaker.getState()).toBe('half-open');
+    await expect(provider.quote(request())).resolves.toEqual([]);
+    expect(breaker.getState()).toBe('closed');
   });
 });
 

@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { MemoryCache } from '../../src/infra/cache.js';
 
 describe('MemoryCache', () => {
+  it('atualiza uma chave com o cache cheio sem expulsar outra entrada', async () => {
+    const cache = new MemoryCache(() => 0, 2);
+    await cache.set('primeira', 1, 100);
+    await cache.set('segunda', 2, 100);
+    await cache.set('segunda', 3, 100);
+    expect(await cache.get('primeira')).toBe(1);
+    expect(await cache.get('segunda')).toBe(3);
+  });
   it('expira por TTL', async () => {
     let now = 0;
     const c = new MemoryCache(() => now);

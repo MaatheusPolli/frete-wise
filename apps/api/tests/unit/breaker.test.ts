@@ -47,4 +47,18 @@ describe('CircuitBreaker', () => {
     expect(b.getState()).toBe('closed');
     expect(b.canRequest()).toBe(true);
   });
+
+  it('ignora respostas de chamadas iniciadas antes da abertura', () => {
+    const b = make();
+    const old = b.requestGeneration;
+    b.onFailure(old); b.onFailure(old); b.onFailure(old);
+    vi.advanceTimersByTime(10_000);
+    expect(b.canRequest()).toBe(true);
+    b.onSuccess(old);
+    b.onFailure(old);
+    expect(b.getState()).toBe('half-open');
+    expect(b.canRequest()).toBe(false);
+    b.onSuccess(b.requestGeneration);
+    expect(b.getState()).toBe('closed');
+  });
 });
