@@ -4,6 +4,26 @@ import { describe, expect, it, vi } from 'vitest';
 import { QuoteForm } from '../src/components/QuoteForm';
 
 describe('<QuoteForm />', () => {
+  it('persiste uma embalagem, reaplica apenas medidas e peso e permite removê-la', async () => {
+    const user = userEvent.setup();
+    const first = render(<QuoteForm onSubmit={vi.fn()} loading={false} />);
+    try {
+      await user.click(screen.getByRole('button', { name: 'Salvar embalagem' }));
+      first.unmount();
+      render(<QuoteForm onSubmit={vi.fn()} loading={false} draft={{
+        origin: { cep: '01310100' }, destination: { cep: '80010000' },
+        items: [{ weightGrams: 10, lengthCm: 12, widthCm: 8, heightCm: 7, quantity: 3, valueCents: 4500 }],
+      }} />);
+      await user.selectOptions(screen.getByLabelText('Embalagem do item 1'), '30 × 20 × 10 cm · 1200 g');
+      expect(screen.getByLabelText('Peso (g)')).toHaveValue(1200);
+      expect(screen.getByLabelText('Quantidade')).toHaveValue(3);
+      expect(screen.getByLabelText('Valor (R$)')).toHaveValue(45);
+      await user.click(screen.getByRole('button', { name: 'Esquecer embalagem' }));
+      expect(screen.queryByLabelText('Embalagem do item 1')).not.toBeInTheDocument();
+    } finally {
+      localStorage.removeItem('fretewise:embalagens');
+    }
+  });
   it('envia CEPs e itens convertendo reais para centavos', async () => {
     const onSubmit = vi.fn();
     const user = userEvent.setup();

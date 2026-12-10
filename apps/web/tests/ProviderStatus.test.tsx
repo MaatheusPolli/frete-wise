@@ -4,6 +4,36 @@ import { ProviderStatus } from '../src/components/ProviderStatus';
 import { jsonResponse, providers } from './fixtures';
 
 describe('<ProviderStatus />', () => {
+  it('mantém a leitura mais recente quando o primeiro polling termina depois', async () => {
+    vi.useFakeTimers();
+    try {
+      let respond!: (response: Response) => void;
+      const old = new Promise<Response>((resolve) => { respond = resolve; });
+      vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(old).mockResolvedValueOnce(jsonResponse({ providers })));
+      render(<ProviderStatus refreshKey={0} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(screen.getByText('correios')).toBeInTheDocument();
+      await act(async () => respond(jsonResponse({ providers: [] })));
+      expect(screen.getByText('correios')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('mostra uma leitura concluída enquanto o próximo polling ainda está pendente', async () => {
+    vi.useFakeTimers();
+    try {
+      let respond!: (response: Response) => void;
+      const first = new Promise<Response>((resolve) => { respond = resolve; });
+      const next = new Promise<Response>(() => {});
+      vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(next));
+      render(<ProviderStatus refreshKey={0} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      await act(async () => respond(jsonResponse({ providers })));
+      expect(screen.getByText('correios')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('mostra estado do breaker, latência e contadores', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ providers })));
     render(<ProviderStatus refreshKey={0} />);
