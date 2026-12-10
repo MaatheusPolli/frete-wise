@@ -5,8 +5,12 @@ Curriculo.md
 
 # Ignorar variáveis de ambiente
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
 
 # Ignorar dependências
 node_modules/
@@ -30,6 +34,8 @@ logs/
 .idea/
 *.swp
 *.swo
+*.tmp
+*.bak
 
 # Ignorar OS
 .DS_Store
@@ -38,3 +44,4 @@ Thumbs.db
 # Ignorar relatórios de cobertura
 coverage/
 docs/post-linkedin.md
+pgdata/

@@ -22,7 +22,7 @@ POST /cotacoes
    ▼  Fastify (validação Zod)
 QuotationService
    ├── resolve UF dos CEPs (ViaCEP → fallback por faixa de CEP)
-   ├── cache (memória ou Redis) por origem+destino+peso arredondado
+   ├── cache (memória ou Redis) pela origem e destino resolvidos e pelos itens completos
    ├── Promise.allSettled sobre providers decorados:
    │       metrics( breaker( timeout( provider ) ) )
    │       ├── CorreiosProvider        (tabela simulada, fator 6000)
@@ -98,7 +98,8 @@ Códigos de falha: `TIMEOUT`, `CIRCUIT_OPEN`, `UPSTREAM_ERROR`, `INVALID_RESPONS
 ### Contratação e etiqueta — `POST /envios`
 
 Mesmo corpo da cotação + `providerId`, `service`, `sender` e `recipient` (`name`, `street`, `number`, `complement?`, `city`).
-O **preço nunca vem do cliente**: o servidor recota e usa a oferta vigente (422 `OFFER_UNAVAILABLE` se ela não existir mais).
+O servidor consulta novamente os provedores durante a contratação, ignorando a leitura do cache de cotação. Usa o preço vigente e responde com 422 `OFFER_UNAVAILABLE` se a oferta estiver indisponível.
+Para repetir uma tentativa após uma falha de rede, reenvie o mesmo corpo com o mesmo cabeçalho opcional `Idempotency-Key` (16 a 128 caracteres ASCII entre letras, dígitos, ponto, hífen e sublinhado). Se o envio já foi gravado, a API devolve o mesmo envio e a mesma etiqueta com HTTP 201. Reutilizar a chave com outro pedido retorna 409 `IDEMPOTENCY_CONFLICT`. O simulador gera uma chave por tentativa e a reaproveita para repetir o mesmo pedido enquanto a página estiver aberta.
 Responde `201` com o envio, o código de rastreio (formato `AA00000000DBR`, com dígito verificador) e os links:
 
 - `GET /envios/:codigo` — dados do envio
@@ -114,17 +115,19 @@ Use `TRACKING_DAY_MS` para acelerar a simulação em demos (ex.: `60000` = 1 dia
 
 ### Histórico de cotações
 
-Toda cotação (inclusive as servidas do cache e as recotações feitas na contratação) é gravada no banco para auditoria e análise de preço/falhas por provedor. A gravação é *best-effort*: se o banco cair, a cotação continua respondendo normalmente.
+O serviço registra cotações, acertos de cache e recotações para análise de preços e falhas. A resposta aguarda a gravação por até 100 ms. Depois disso, ela pode terminar em segundo plano. Falhas e o limite de 256 gravações pendentes podem deixar lacunas no histórico.
 
 - `GET /cotacoes?limit=20&offset=0` — histórico paginado
 - `GET /cotacoes/:correlationId` — uma cotação específica (ofertas, falhas, duração, se veio do cache)
+
+O simulador permite abrir o histórico paginado e consultar as ofertas registradas, as falhas por provedor, a duração e o uso do cache. As ofertas da simulação atual e as do histórico podem ser ordenadas por preço ou prazo.
 
 ### Outras rotas
 - `GET /provedores` — estado do breaker, latência média, chamadas e falhas.
 - `GET /metrics` — formato Prometheus.
 - `GET /health` — inclui o estado do banco; responde `503` se o banco estiver fora
 
-Envie `x-correlation-id` para propagar seu id; ele volta no header e no corpo e aparece como `correlationId` em **todos** os logs da requisição (Fastify, service e cada provedor).
+Use `x-correlation-id` com até 100 caracteres entre letras ASCII, dígitos, ponto, hífen e sublinhado. A API gera um UUID quando o cabeçalho é omitido ou inválido. O identificador aparece no cabeçalho de resposta, nos logs da requisição e no corpo das respostas de cotação.
 
 ## Banco de dados
 
@@ -151,16 +154,17 @@ Tabelas:
 
 ## Desempenho
 
-Script: `pnpm --filter @frete-wise/api load` — gerador **open-loop** (dispara a cada 10 ms sem esperar respostas) a **100 req/s por 15 s**, com o provedor `expresso` **travado** (nunca responde) e timeout de 3 s.
+Execute `pnpm --filter @frete-wise/api load` para enviar **100 requisições por segundo durante 15 segundos**, com o Expresso travado. Para reproduzir o cenário de CEP lento, defina `CEP_DELAY_MS=1400` no ambiente antes de rodar o mesmo comando. O atraso afeta as consultas ao serviço de CEP com cache frio. O script verifica se cada resposta contém ofertas e registra a falha do Expresso.
 
-| Métrica | Resultado |
-|---------|-----------|
-| Requisições | 1500 (0 erros, 0 não-2xx) |
-| p50 | 1 ms |
-| **p95** | **3003 ms** (requisito: < 3500 ms) |
-| p99 | 3005 ms |
+| CEP com 1400 ms de atraso e Expresso travado | p95 | p99 | Erros |
+|---------------------------------------------|----:|----:|------:|
+| Antes do orçamento compartilhado | 3905 ms | 4374 ms | 0/1500 |
+| Com orçamento compartilhado, carga isolada | **3109 ms** | 3118 ms | 0/1500 |
+| Com orçamento compartilhado, junto com a cobertura | **3125 ms** | 3209 ms | 0/1500 |
 
-As requisições dos primeiros ~3 s esperam o timeout; assim que o breaker abre, as seguintes respondem em ~1 ms sem consultar o provedor travado.
+Medições locais com Node.js 24, PGlite em memória e serviço de CEP simulado. A meta do cenário é p95 abaixo de 3500 ms.
+
+O orçamento padrão de 3100 ms começa antes da resolução de CEP. Cada provedor recebe o menor valor entre seu timeout individual e o tempo restante. Quando o orçamento encurta a tentativa, a falha aparece na resposta sem penalizar o circuit breaker. Os logs de cotação registram os tempos de CEP, leitura do cache, provedores e serviço. O p95 também depende da carga do processo e das operações de persistência.
 
 ## Executando
 
@@ -171,6 +175,8 @@ pnpm dev:api                  # http://localhost:3000
 pnpm dev:web                  # http://localhost:5173 (proxy /api → :3000)
 pnpm test                     # testes da API e do front
 pnpm coverage                 # cobertura da API e do front (mínimo 85% cada)
+pnpm typecheck                # checagem estática da API e do front
+pnpm build                    # compila a API e gera o bundle do front
 cp .env.example .env && docker compose up   # API + PostgreSQL + Redis (defina POSTGRES_PASSWORD no .env)
 ```
 
@@ -181,7 +187,9 @@ cp .env.example .env && docker compose up   # API + PostgreSQL + Redis (defina P
 - **Banco**: dados sobrevivem a reinício (PGlite em disco), migrations idempotentes, rollback de transação, banco fora do ar não derruba a cotação, e o fluxo completo contra **PostgreSQL real** no CI.
 - **Integração**: contratação com recotação no servidor, etiqueta ZPL, rastreamento avançando no tempo, 404/422/400, logs com `correlationId`.
 - **Integração** (MSW): sucesso, lentidão acima do timeout, 500, resposta malformada, erro de rede, breaker abrindo, ViaCEP fora do ar, cache.
-- Cobertura atual da API: ~99% de linhas.
+- **Concorrência e recuperação**: reenvio idempotente, recuperação após oferta indisponível, cancelamento do provedor, consultas simultâneas ao ViaCEP, respostas fora de ordem na interface e saturação das gravações do histórico.
+- **Serviços reais no CI**: `TEST_DATABASE_URL` ativa os testes de PostgreSQL e `TEST_REDIS_URL` ativa o teste de gravação e expiração no Redis. Os testes de PostgreSQL criam e removem um schema próprio.
+- Use `pnpm coverage` para medir os resultados da revisão local. A suíte exige 85% de linhas, funções e instruções e 80% de ramificações.
 
 ### Front (`apps/web`)
 
@@ -193,7 +201,6 @@ Vitest + jsdom + Testing Library, com `fetch` mockado:
 - **ContractForm / TrackingPanel**: dados de remetente e destinatário, link da etiqueta, linha do tempo, busca por código e erros.
 - **App**: fluxo completo de cotação → contratação → rastreamento, erro de validação vindo da API e falha de rede.
 - **api.ts**: cliente HTTP e formatação em BRL.
-- Cobertura atual do front: ~98% de linhas.
 
 ## Estrutura
 
@@ -211,7 +218,7 @@ apps/web/src    App, components/QuoteForm, OfferTable, ContractForm, TrackingPan
 
 - Node.js 22+
 - pnpm 10+ (`corepack enable`)
-- Docker (opcional, para Redis)
+- Docker (opcional, para executar API, PostgreSQL e Redis pelo Compose)
 
 ## Variáveis de ambiente
 
@@ -220,13 +227,16 @@ Veja `.env.example`. Todas têm valor padrão e são validadas no boot — um va
 | Variável | Padrão | Descrição |
 |----------|--------|-----------|
 | `PORT` | 3000 | Porta HTTP |
+| `HOST` | 127.0.0.1 | Endereço de escuta da API; o Compose usa 0.0.0.0 dentro do contêiner e publica a porta no loopback |
 | `LOG_LEVEL` | info | Nível de log pino |
 | `PROVIDER_TIMEOUT_MS` | 3000 | Timeout individual por provedor |
+| `QUOTE_BUDGET_MS` | 3100 | Orçamento compartilhado para CEP, leitura do cache e consulta aos provedores |
 | `BREAKER_FAILURE_THRESHOLD` | 5 | Falhas consecutivas para abrir o breaker |
 | `BREAKER_RESET_MS` | 30000 | Tempo aberto antes de ir para meio-aberto |
 | `CACHE_TTL_MS` | 300000 | TTL do cache de cotação (0 desliga) |
 | `REDIS_URL` | — | Usa Redis como cache; sem ela, cache em memória |
 | `CEP_API_URL` | ViaCEP | API de CEP |
+| `CEP_TIMEOUT_MS` | 1500 | Timeout da consulta de cada CEP; as duas consultas rodam em paralelo |
 | `EXPRESSO_API_URL` | — | Habilita o provedor HTTP `expresso` |
 | `FREE_SHIPPING_THRESHOLD_CENTS` | 50000 | Valor mínimo do pedido para frete grátis |
 | `TRACKING_DAY_MS` | 86400000 | Duração simulada de 1 dia no rastreamento |
@@ -245,14 +255,11 @@ Nunca versione `.env` — o `.gitignore` já bloqueia `.env*` (exceto `.env.exam
 
 ## Limitações conhecidas
 - Contratação e rastreamento são **simulados** (não chamam APIs reais de transportadoras); os dados ficam salvos no banco.
+- A demonstração local não tem autenticação. Use dados fictícios, pois os endpoints de histórico e etiqueta disponibilizam os dados cadastrados.
 
 ## Status
 
-Implementado (API + web, 23 arquivos de teste).
-
-Pendências conhecidas:
-
-- medir e publicar o p95 no README
+A API e o simulador cobrem os nove requisitos funcionais do planejamento. Contratação, etiqueta ZPL, histórico persistido e rastreamento simulado complementam o fluxo de cotação.
 
 ## Licença
 
