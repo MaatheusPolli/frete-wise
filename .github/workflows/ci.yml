@@ -1,4 +1,4 @@
-name: CI
+﻿name: CI
 on:
   push:
     branches: [master, main]
@@ -33,9 +33,9 @@ jobs:
       # credenciais descartáveis do container efêmero de CI
       TEST_DATABASE_URL: postgres://fretewise:fretewise@localhost:5432/fretewise_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: pnpm
