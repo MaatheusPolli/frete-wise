@@ -7,21 +7,26 @@ export function withTimeout(provider: ShippingProvider, ms: number): ShippingPro
     id: provider.id,
     cubicFactor: provider.cubicFactor,
     async quote(req, ctx: ProviderContext = {}) {
+      const remainingMs = ctx.deadlineAt === undefined ? ms : Math.max(1, Math.ceil(ctx.deadlineAt - performance.now()));
+      const timeoutMs = Math.min(ms, remainingMs);
       const controller = new AbortController();
-      const onParentAbort = () => controller.abort(ctx.signal?.reason);
-      ctx.signal?.addEventListener('abort', onParentAbort, { once: true });
+      if (ctx.signal?.aborted) throw new TimeoutError(provider.id, timeoutMs, false, true);
+      let onParentAbort: (() => void) | undefined;
       let timer: NodeJS.Timeout | undefined;
       const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          controller.abort();
-          reject(new TimeoutError(provider.id, ms));
-        }, ms);
+        const abort = (reason: TimeoutError) => {
+          reject(reason);
+          controller.abort(reason);
+        };
+        onParentAbort = () => abort(new TimeoutError(provider.id, timeoutMs, false, true));
+        ctx.signal?.addEventListener('abort', onParentAbort, { once: true });
+        timer = setTimeout(() => abort(new TimeoutError(provider.id, timeoutMs, timeoutMs < ms)), timeoutMs);
       });
       try {
         return await Promise.race([provider.quote(req, { ...ctx, signal: controller.signal }), timeout]);
       } finally {
         clearTimeout(timer);
-        ctx.signal?.removeEventListener('abort', onParentAbort);
+        if (onParentAbort) ctx.signal?.removeEventListener('abort', onParentAbort);
       }
     },
   };

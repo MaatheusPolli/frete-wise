@@ -4,6 +4,7 @@ import type { Logger } from '../infra/logger.js';
 export interface ProviderContext {
   signal?: AbortSignal;
   logger?: Logger;
+  deadlineAt?: number;
 }
 
 export interface ShippingProvider {

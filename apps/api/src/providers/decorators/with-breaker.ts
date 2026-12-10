@@ -1,4 +1,4 @@
-import { CircuitOpenError, ProviderError } from '../../domain/errors.js';
+import { CircuitOpenError, ProviderError, TimeoutError } from '../../domain/errors.js';
 import type { CircuitBreaker } from '../../infra/breaker.js';
 import type { ShippingProvider } from '../types.js';
 
@@ -12,13 +12,15 @@ export function withBreaker(provider: ShippingProvider, breaker: CircuitBreaker)
     cubicFactor: provider.cubicFactor,
     async quote(req, ctx) {
       if (!breaker.canRequest()) throw new CircuitOpenError(provider.id);
+      const generation = breaker.requestGeneration;
       try {
         const offers = await provider.quote(req, ctx);
-        breaker.onSuccess();
+        breaker.onSuccess(generation);
         return offers;
       } catch (err) {
-        if (err instanceof ProviderError && err.code === 'UNSUPPORTED_ROUTE') breaker.onSuccess();
-        else breaker.onFailure();
+        if (err instanceof TimeoutError && (err.budgetLimited || err.cancelled)) breaker.onAbandoned(generation);
+        else if (err instanceof ProviderError && err.code === 'UNSUPPORTED_ROUTE') breaker.onSuccess(generation);
+        else breaker.onFailure(generation);
         throw err;
       }
     },

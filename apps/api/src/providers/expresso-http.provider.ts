@@ -10,12 +10,12 @@ import type { ProviderContext, ShippingProvider } from './types.js';
 export const ExpressoResponseSchema = z.object({
   cotacoes: z.array(
     z.object({
-      modalidade: z.string(),
-      valor: z.number().nonnegative(),
-      prazo_uteis: z.number().int().nonnegative(),
-      taxas: z.array(z.object({ descricao: z.string(), valor: z.number() })).default([]),
+      modalidade: z.string().trim().min(1).max(100),
+      valor: z.number().nonnegative().max(10_000_000_000),
+      prazo_uteis: z.number().int().min(0).max(3650),
+      taxas: z.array(z.object({ descricao: z.string().max(100), valor: z.number().min(-10_000_000_000).max(10_000_000_000) })).max(100).default([]),
     }),
-  ),
+  ).max(100),
 });
 
 export function mapExpressoResponse(providerId: string, raw: unknown): Offer[] {
