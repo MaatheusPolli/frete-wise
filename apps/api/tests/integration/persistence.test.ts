@@ -29,15 +29,18 @@ describe('persistência em banco (PGlite em disco)', () => {
     const quote = await app.inject({ method: 'POST', url: '/cotacoes', payload: quoteBody, headers: { 'x-correlation-id': 'q-1' } });
     const cached = await app.inject({ method: 'POST', url: '/cotacoes', payload: quoteBody, headers: { 'x-correlation-id': 'q-2' } });
     expect(cached.json().cached).toBe(true);
-    const created = await app.inject({
+    const contract = {
       method: 'POST', url: '/envios',
+      headers: { 'idempotency-key': 'persistencia-123456789' },
       payload: { ...quoteBody, providerId: 'correios', service: 'SEDEX', sender: party, recipient: { ...party, name: 'Maria', complement: 'ap 1' } },
-    });
+    } as const;
+    const created = await app.inject(contract);
     expect(created.statusCode).toBe(201);
     const code = created.json().trackingCode;
     await app.close();
 
     ({ app } = await start());
+    expect((await app.inject(contract)).json()).toEqual(created.json());
     const got = await app.inject({ method: 'GET', url: `/envios/${code}` });
     expect(got.statusCode).toBe(200);
     expect(got.json()).toMatchObject({
@@ -53,6 +56,10 @@ describe('persistência em banco (PGlite em disco)', () => {
     expect(q1).toMatchObject({ correlationId: 'q-1', originCep: '01310100', destinationCep: '80010000', cached: false });
     expect(q1.offers).toEqual(quote.json().offers);
     expect(q1.cheapestCents).toBe(quote.json().offers[0].price);
+    expect(q1.draft).toEqual({
+      origin: { cep: '01310100' }, destination: { cep: '80010000' }, items: quoteBody.items,
+    });
+    expect(hist.items[0]).not.toHaveProperty('draft');
     expect((await app.inject({ method: 'GET', url: '/cotacoes/q-2' })).json().cached).toBe(true);
     expect((await app.inject({ method: 'GET', url: '/cotacoes/nao-existe' })).statusCode).toBe(404);
 
@@ -113,5 +120,40 @@ describe('migrations e resiliência', () => {
     expect(health.statusCode).toBe(503);
     expect(health.json()).toMatchObject({ status: 'degraded', database: 'down' });
     await app.close();
+  });
+
+  it('responde enquanto uma gravação lenta ainda está pendente', async () => {
+    const database = await connectPglite();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let persisted!: Promise<unknown>;
+    const slow: Database = {
+      ...database,
+      query<T>(sql: string, params?: unknown[]) {
+        if (!sql.includes('INSERT INTO quotations')) return database.query<T>(sql, params);
+        const write = gate.then(() => database.query<T>(sql, params));
+        persisted = write;
+        return write;
+      },
+    };
+    const { app } = await buildApp(loadConfig({ NODE_ENV: 'test', LOG_LEVEL: 'silent' }), {
+      cepResolver: new StaticCepResolver(),
+      db: slow,
+    });
+    try {
+      const res = await app.inject({
+        method: 'POST', url: '/cotacoes', payload: quoteBody, headers: { 'x-correlation-id': 'slow-history' },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().offers.length).toBeGreaterThan(0);
+      release();
+      await persisted;
+      expect((await app.inject({ method: 'GET', url: '/cotacoes/slow-history' })).statusCode).toBe(200);
+    } finally {
+      release();
+      await persisted?.catch(() => undefined);
+      await app.close();
+      await database.close();
+    }
   });
 });

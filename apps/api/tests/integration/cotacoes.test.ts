@@ -84,6 +84,28 @@ describe('POST /cotacoes', () => {
     expect(json.failures).toEqual([{ providerId: 'expresso', code: 'TIMEOUT', reason: 'Timeout após 200ms' }]);
   });
 
+  it('divide o orçamento com o CEP lento e devolve ofertas sem abrir o breaker do provedor', async () => {
+    server.use(
+      http.get(`${VIACEP}/:cep/json/`, async () => {
+        await delay(120);
+        return HttpResponse.error();
+      }),
+      http.post(`${EXPRESSO}/v1/cotacao`, async () => {
+        await delay(750);
+        return HttpResponse.json(fixture);
+      }),
+    );
+    await start({ QUOTE_BUDGET_MS: '300', PROVIDER_TIMEOUT_MS: '700', BREAKER_FAILURE_THRESHOLD: '1' });
+    const res = await quote();
+    expect(res.statusCode).toBe(200);
+    expect(res.json().offers).toHaveLength(3);
+    const [failure] = res.json().failures;
+    expect(failure).toMatchObject({ providerId: 'expresso', code: 'TIMEOUT' });
+    expect(Number(failure.reason.match(/\d+/)?.[0])).toBeLessThan(220);
+    const status = (await app.inject({ method: 'GET', url: '/provedores' })).json();
+    expect(status.providers.find((provider: { id: string }) => provider.id === 'expresso').state).toBe('closed');
+  });
+
   it('provedor com 500 → 200 com falha reportada', async () => {
     server.use(http.post(`${EXPRESSO}/v1/cotacao`, () => new HttpResponse('boom', { status: 500 })));
     await start();
@@ -161,6 +183,23 @@ describe('POST /cotacoes', () => {
     const pac = json.offers.find((o: { service: string }) => o.service === 'PAC');
     expect(pac.price).toBe(0);
     expect(json.offers.find((o: { service: string }) => o.service === 'SEDEX').price).toBeGreaterThan(0);
+  });
+
+  it('não reutiliza ofertas para outro peso na mesma faixa ou outra UF', async () => {
+    await start({ CACHE_TTL_MS: '60000' });
+    const sample = body();
+    const lighter = body({ items: [{ ...sample.items[0], weightGrams: 1199 }] });
+    expect((await quote(sample)).json().cached).toBe(false);
+    expect((await quote(lighter)).json().cached).toBe(false);
+    expect((await quote(lighter)).json().cached).toBe(true);
+    expect((await quote(body({ destination: { cep: '80010-000', uf: 'AM' } }))).json().cached).toBe(false);
+  });
+
+  it('rejeita valor declarado total que excede o limite', async () => {
+    await start();
+    const sample = body();
+    const res = await quote(body({ items: [{ ...sample.items[0], valueCents: 2_000_000_000, quantity: 1000 }] }));
+    expect(res.statusCode).toBe(400);
   });
 
   it('valida entrada com 400', async () => {

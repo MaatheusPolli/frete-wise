@@ -6,6 +6,8 @@ import { sharedTestDb } from '../fixtures/db.js';
 const testDb = sharedTestDb();
 import { loadConfig } from '../../src/config.js';
 import { StaticCepResolver } from '../../src/infra/cep-resolver.js';
+import { Money } from '../../src/domain/money.js';
+import type { ShippingProvider } from '../../src/providers/types.js';
 
 const DAY = 1000;
 let now = Date.parse('2026-01-05T12:00:00Z');
@@ -23,11 +25,12 @@ const body = (over: object = {}) => ({
   ...over,
 });
 
-async function start() {
+async function start(providers?: ShippingProvider[]) {
   ({ app } = await buildApp(loadConfig({ NODE_ENV: 'test', LOG_LEVEL: 'silent', PGLITE_DATA_DIR: 'memory', TRACKING_DAY_MS: String(DAY) }), {
     cepResolver: new StaticCepResolver(),
     now: () => now,
     db: await testDb(),
+    ...(providers ? { providers } : {}),
   }));
 }
 
@@ -36,6 +39,91 @@ afterEach(async () => {
 });
 
 describe('contratação e rastreamento', () => {
+  it('só grava quando o preço confirmado coincide com a recotação vigente', async () => {
+    let price = Money.ofCents(2000);
+    await start([{
+      id: 'correios', cubicFactor: 6000,
+      async quote() {
+        return [{ providerId: 'correios', service: 'PAC', price, deadlineDays: 2, breakdown: { base: price, fees: [] } }];
+      },
+    }]);
+    const payload = body({ items: [{ ...body().items[0], valueCents: 0 }] });
+    const headers = { 'idempotency-key': 'confirmacao-de-preco-123' };
+    const submit = (expectedPrice: number) =>
+      app.inject({ method: 'POST', url: '/envios', headers, payload: { ...payload, expectedPrice } });
+    const count = async () => (await app.inject({ method: 'GET', url: '/envios' })).json().total;
+    const before = await count();
+    const changed = await submit(1500);
+    expect(changed.statusCode).toBe(409);
+    expect(changed.json()).toMatchObject({ error: 'PRICE_CHANGED', offer: { price: 2000 } });
+    price = Money.ofCents(2500);
+    expect((await submit(2000)).json()).toMatchObject({ error: 'PRICE_CHANGED', offer: { price: 2500 } });
+    expect(await count()).toBe(before);
+    const accepted = await submit(2500);
+    expect(accepted.statusCode).toBe(201);
+    expect(accepted.json().price).toBe(2500);
+    price = Money.ofCents(3000);
+    expect((await submit(2500)).json()).toEqual(accepted.json());
+    expect(await count()).toBe(before + 1);
+  });
+  it('rejeita chave inválida e permite repetir uma tentativa cuja oferta estava indisponível', async () => {
+    let available = false;
+    const price = Money.ofCents(1000);
+    await start([{
+      id: 'correios', cubicFactor: 6000,
+      async quote() {
+        return available
+          ? [{ providerId: 'correios', service: 'PAC', price, deadlineDays: 2, breakdown: { base: price, fees: [] } }]
+          : [];
+      },
+    }]);
+    const submit = (key: string, payload = body()) =>
+      app.inject({ method: 'POST', url: '/envios', headers: { 'idempotency-key': key }, payload });
+    const invalid = await submit('curta');
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().error).toBe('VALIDATION_ERROR');
+    const key = 'contratacao-recuperada-456';
+    expect((await submit(key)).statusCode).toBe(422);
+    available = true;
+    const created = await submit(key);
+    expect(created.statusCode).toBe(201);
+    available = false;
+    const replay = await submit(key, body({ origin: { cep: '01310100' } }));
+    expect(replay.statusCode).toBe(201);
+    expect(replay.json()).toEqual(created.json());
+  });
+  it('reenvios concorrentes com a mesma chave retornam o mesmo envio e etiqueta', async () => {
+    await start();
+    const headers = { 'idempotency-key': 'contratacao-demo-123456' };
+    const submit = (payload = body()) => app.inject({ method: 'POST', url: '/envios', headers, payload });
+    const before = (await app.inject({ method: 'GET', url: '/envios' })).json().total;
+    const [first, second] = await Promise.all([submit(), submit()]);
+    expect([first.statusCode, second.statusCode]).toEqual([201, 201]);
+    expect(second.json()).toEqual(first.json());
+    expect((await submit()).json()).toEqual(first.json());
+    const changed = await submit(body({ service: 'SEDEX' }));
+    expect(changed.statusCode).toBe(409);
+    expect(changed.json().error).toBe('IDEMPOTENCY_CONFLICT');
+    const list = await app.inject({ method: 'GET', url: '/envios' });
+    expect(list.json().total).toBe(before + 1);
+    expect((await app.inject({ method: 'GET', url: first.json().labelUrl })).statusCode).toBe(200);
+  });
+  it('consulta o provedor na contratação mesmo com uma oferta em cache', async () => {
+    let price = Money.ofCents(1000);
+    await start([{
+      id: 'correios', cubicFactor: 6000,
+      async quote() {
+        return [{ providerId: 'correios', service: 'PAC', price, deadlineDays: 2, breakdown: { base: price, fees: [] } }];
+      },
+    }]);
+    const payload = body();
+    const quote = await app.inject({ method: 'POST', url: '/cotacoes', payload });
+    expect(quote.json().offers[0].breakdown.base).toBe(1000);
+    price = Money.ofCents(2000);
+    const shipment = await app.inject({ method: 'POST', url: '/envios', payload });
+    expect(shipment.statusCode).toBe(201);
+    expect(shipment.json().breakdown.base).toBe(2000);
+  });
   it('contrata com o preço recotado no servidor e gera etiqueta', async () => {
     await start();
     const quote = (await app.inject({ method: 'POST', url: '/cotacoes', payload: body() })).json();
