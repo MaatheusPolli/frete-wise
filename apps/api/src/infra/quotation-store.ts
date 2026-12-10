@@ -15,8 +15,12 @@ export interface QuotationRecord {
 
 export interface QuotationStore {
   record(req: QuoteRequest, result: QuotationResult, durationMs: number): Promise<void>;
-  get(correlationId: string): Promise<QuotationRecord | undefined>;
+  get(correlationId: string): Promise<QuotationDetail | undefined>;
   list(opts: { limit: number; offset: number }): Promise<{ total: number; items: QuotationRecord[] }>;
+}
+
+export interface QuotationDetail extends QuotationRecord {
+  draft: Pick<QuoteRequest, 'origin' | 'destination' | 'items'>;
 }
 
 interface Row {
@@ -61,14 +65,22 @@ export class PgQuotationStore implements QuotationStore {
     );
   }
 
-  async get(correlationId: string): Promise<QuotationRecord | undefined> {
-    const [row] = await this.db.query<Row>('SELECT * FROM quotations WHERE correlation_id = $1', [correlationId]);
-    return row ? fromRow(row) : undefined;
+  async get(correlationId: string): Promise<QuotationDetail | undefined> {
+    const [row] = await this.db.query<Row & { request: QuotationDetail['draft'] }>(
+      'SELECT * FROM quotations WHERE correlation_id = $1', [correlationId],
+    );
+    return row ? { ...fromRow(row), draft: {
+      origin: { cep: row.origin_cep }, destination: { cep: row.destination_cep }, items: row.request.items,
+    } } : undefined;
   }
 
   async list({ limit, offset }: { limit: number; offset: number }) {
     const [count] = await this.db.query<{ total: number }>('SELECT count(*)::int AS total FROM quotations');
-    const rows = await this.db.query<Row>('SELECT * FROM quotations ORDER BY created_at DESC LIMIT $1 OFFSET $2', [limit, offset]);
+    const rows = await this.db.query<Row>(
+      `SELECT correlation_id, origin_cep, destination_cep, offers, failures, cheapest_cents, cached, duration_ms, created_at
+       FROM quotations ORDER BY created_at DESC, correlation_id DESC LIMIT $1 OFFSET $2`,
+      [limit, offset],
+    );
     return { total: count!.total, items: rows.map(fromRow) };
   }
 }

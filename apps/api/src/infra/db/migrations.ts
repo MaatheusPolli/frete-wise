@@ -46,6 +46,14 @@ export const MIGRATIONS: Array<{ version: number; name: string; sql: string }> =
       CREATE INDEX quotations_created_at_idx ON quotations (created_at DESC);
     `,
   },
+  {
+    version: 3,
+    name: 'shipment_idempotency',
+    sql: `
+      ALTER TABLE shipments ADD COLUMN idempotency_key TEXT UNIQUE;
+      ALTER TABLE shipments ADD COLUMN request_hash TEXT;
+    `,
+  },
 ];
 
 export async function migrate(db: Database): Promise<number[]> {

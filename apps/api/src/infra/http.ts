@@ -10,10 +10,13 @@ export async function fetchJson(url: string, init: RequestInit & { signal?: Abor
     ...init,
     headers: { accept: 'application/json', 'content-type': 'application/json', ...(init.headers ?? {}) },
   });
-  if (!res.ok) throw new HttpError(res.status, `HTTP ${res.status} em ${url}`);
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw new HttpError(res.status, `Provedor respondeu HTTP ${res.status}`);
+  }
   try {
     return await res.json();
   } catch {
-    throw new HttpError(res.status, `Resposta não-JSON em ${url}`);
+    throw new HttpError(res.status, 'Resposta não-JSON do provedor');
   }
 }

@@ -11,8 +11,13 @@ export async function connectPostgres(url: string): Promise<Database> {
   const { default: pg } = await import('pg');
   // BIGINT (int8) como number: centavos e sequências cabem em Number.MAX_SAFE_INTEGER
   pg.types.setTypeParser(20, (v: string) => Number(v));
-  const pool = new pg.Pool({ connectionString: url, max: 10 });
-  await pool.query('select 1');
+  const pool = new pg.Pool({ connectionString: url, max: 10, connectionTimeoutMillis: 3000 });
+  try {
+    await pool.query('select 1');
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
   return {
     kind: 'postgres',
     async query(sql, params = []) {

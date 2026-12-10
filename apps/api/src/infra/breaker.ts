@@ -18,6 +18,7 @@ export class CircuitBreaker {
   private failures = 0;
   private openedAt = 0;
   private trialInFlight = false;
+  private generation = 0;
   private readonly now: () => number;
 
   constructor(private readonly opts: BreakerOptions) {
@@ -42,13 +43,23 @@ export class CircuitBreaker {
     return false;
   }
 
-  onSuccess(): void {
+  get requestGeneration(): number {
+    return this.generation;
+  }
+
+  onAbandoned(generation: number): void {
+    if (generation === this.generation && this.state === 'half-open') this.trialInFlight = false;
+  }
+
+  onSuccess(generation = this.generation): void {
+    if (generation !== this.generation || this.state === 'open') return;
     this.failures = 0;
     this.trialInFlight = false;
     this.state = 'closed';
   }
 
-  onFailure(): void {
+  onFailure(generation = this.generation): void {
+    if (generation !== this.generation || this.state === 'open') return;
     this.trialInFlight = false;
     if (this.state === 'half-open') {
       this.trip();
@@ -63,6 +74,7 @@ export class CircuitBreaker {
   }
 
   private trip(): void {
+    this.generation += 1;
     this.state = 'open';
     this.openedAt = this.now();
     this.failures = 0;

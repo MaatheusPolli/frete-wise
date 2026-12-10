@@ -21,7 +21,7 @@ export class MemoryCache implements Cache {
 
   async set<T>(key: string, value: T, ttlMs: number): Promise<void> {
     if (ttlMs <= 0) return;
-    if (this.store.size >= this.maxEntries) {
+    if (!this.store.has(key) && this.store.size >= this.maxEntries) {
       const oldest = this.store.keys().next().value;
       if (oldest !== undefined) this.store.delete(oldest);
     }
@@ -35,7 +35,12 @@ export class RedisCache implements Cache {
 
   static async connect(url: string): Promise<RedisCache> {
     const { Redis } = await import('ioredis');
-    return new RedisCache(new Redis(url, { lazyConnect: false, maxRetriesPerRequest: 1 }));
+    return new RedisCache(new Redis(url, {
+      commandTimeout: 200,
+      connectTimeout: 1000,
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: 1,
+    }));
   }
 
   async get<T>(key: string): Promise<T | undefined> {
@@ -57,6 +62,6 @@ export class RedisCache implements Cache {
   }
 
   async close(): Promise<void> {
-    await this.client.quit();
+    this.client.disconnect();
   }
 }
