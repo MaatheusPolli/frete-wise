@@ -1,6 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { ProviderError } from '../domain/errors.js';
-import { billableWeightGrams, realWeightGrams } from '../domain/package.js';
 import type { Offer, ProviderFailure, QuotationResult, QuoteRequest } from '../domain/quote.js';
 import { normalizeCep } from '../domain/quote.js';
 import type { Cache } from '../infra/cache.js';
@@ -15,6 +14,7 @@ export interface QuotationDeps {
   rules: PricingRule[];
   cache: Cache;
   cacheTtlMs: number;
+  quoteBudgetMs: number;
   cepResolver: CepResolver;
   logger: Logger;
   history?: QuotationStore;
@@ -22,11 +22,10 @@ export interface QuotationDeps {
 
 export type QuoteInput = Omit<QuoteRequest, 'correlationId'> & { correlationId?: string };
 
-/** Peso arredondado para faixas de 100 g na chave de cache. */
 export function cacheKey(req: QuoteRequest): string {
-  const weight = Math.ceil(Math.max(realWeightGrams(req.items), billableWeightGrams(req.items, 6000)) / 100) * 100;
-  const value = req.items.reduce((a, i) => a + i.valueCents * i.quantity, 0);
-  return `quote:${req.origin.cep}:${req.destination.cep}:${weight}:${value}`;
+  const { origin, destination, items } = req;
+  const payload = JSON.stringify([origin, destination, items]);
+  return `quote:v2:${createHash('sha256').update(payload).digest('hex')}`;
 }
 
 export function sortOffers(offers: Offer[]): Offer[] {
@@ -40,15 +39,17 @@ function toFailure(providerId: string, reason: unknown): ProviderFailure {
 }
 
 export class QuotationService {
+  private pendingHistoryWrites = 0;
+
   constructor(private readonly deps: QuotationDeps) {}
 
-  /** Resolve CEP → endereço com UF (usa a mesma integração ViaCEP com fallback). */
-  async resolveCep(cep: string) {
-    return this.deps.cepResolver.resolve(cep);
+  async quote(input: QuoteInput): Promise<QuotationResult> {
+    return (await this.quoteWithRequest(input)).result;
   }
 
-  async quote(input: QuoteInput): Promise<QuotationResult> {
+  async quoteWithRequest(input: QuoteInput, { fresh = false } = {}) {
     const startedAt = performance.now();
+    const deadlineAt = startedAt + this.deps.quoteBudgetMs;
     const correlationId = input.correlationId ?? randomUUID();
     const log = this.deps.logger.child({ correlationId });
 
@@ -56,6 +57,7 @@ export class QuotationService {
       this.deps.cepResolver.resolve(input.origin.cep),
       this.deps.cepResolver.resolve(input.destination.cep),
     ]);
+    const cepMs = Math.round(performance.now() - startedAt);
     const request: QuoteRequest = {
       origin: { ...origin, uf: input.origin.uf ?? origin.uf, cep: normalizeCep(input.origin.cep) },
       destination: { ...destination, uf: input.destination.uf ?? destination.uf, cep: normalizeCep(input.destination.cep) },
@@ -64,16 +66,23 @@ export class QuotationService {
     };
 
     const key = cacheKey(request);
-    const cached = await this.deps.cache.get<Omit<QuotationResult, 'correlationId' | 'cached'>>(key);
+    const cacheEnabled = this.deps.cacheTtlMs > 0;
+    const cacheStartedAt = performance.now();
+    const cached = cacheEnabled && !fresh
+      ? await this.deps.cache.get<Omit<QuotationResult, 'correlationId' | 'cached'>>(key)
+      : undefined;
+    const cacheReadMs = Math.round(performance.now() - cacheStartedAt);
     if (cached) {
-      log.info({ key }, 'cotação servida do cache');
       const fromCache = { ...cached, correlationId, cached: true };
       await this.saveHistory(request, fromCache, startedAt, log);
-      return fromCache;
+      log.info({ cepMs, cacheReadMs, totalMs: Math.round(performance.now() - startedAt) }, 'cotação servida do cache');
+      return { request, result: fromCache };
     }
 
     const providers = this.deps.registry.list();
-    const settled = await Promise.allSettled(providers.map((p) => p.quote(request, { logger: log })));
+    const providersStartedAt = performance.now();
+    const settled = await Promise.allSettled(providers.map((p) => p.quote(request, { logger: log, deadlineAt })));
+    const providersMs = Math.round(performance.now() - providersStartedAt);
 
     const offers: Offer[] = [];
     const failures: ProviderFailure[] = [];
@@ -103,22 +112,37 @@ export class QuotationService {
     };
 
     // Só cacheia resultados completos: um resultado parcial não deve "congelar" a falha.
-    if (failures.every((f) => f.code === 'UNSUPPORTED_ROUTE') && sorted.length > 0) {
+    if (cacheEnabled && failures.every((f) => f.code === 'UNSUPPORTED_ROUTE') && sorted.length > 0) {
       const { correlationId: _c, cached: _k, ...toCache } = result;
       await this.deps.cache.set(key, toCache, this.deps.cacheTtlMs);
     }
-    log.info({ offers: sorted.length, failures: failures.length }, 'cotação concluída');
     await this.saveHistory(request, result, startedAt, log);
-    return result;
+    log.info({
+      offers: sorted.length, failures: failures.length, cepMs, cacheReadMs, providersMs,
+      totalMs: Math.round(performance.now() - startedAt),
+    }, 'cotação concluída');
+    return { request, result };
   }
 
-  /** Histórico é best-effort: falha no banco nunca derruba a cotação. */
+  /** Limita a espera da resposta e a quantidade de gravações pendentes. */
   private async saveHistory(req: QuoteRequest, result: QuotationResult, startedAt: number, log: Logger): Promise<void> {
-    if (!this.deps.history) return;
+    const { history } = this.deps;
+    if (!history) return;
+    if (this.pendingHistoryWrites >= 256) {
+      log.warn('limite de gravações pendentes do histórico atingido');
+      return;
+    }
+    this.pendingHistoryWrites += 1;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await this.deps.history.record(req, result, performance.now() - startedAt);
-    } catch (err) {
-      log.warn({ err }, 'falha ao gravar histórico de cotação');
+      const durationMs = performance.now() - startedAt;
+      const write = Promise.resolve().then(() => history.record(req, result, durationMs))
+        .catch((err: unknown) => log.warn({ err }, 'falha ao gravar histórico de cotação'))
+        .finally(() => { this.pendingHistoryWrites -= 1; });
+      const wait = new Promise<void>((resolve) => { timer = setTimeout(resolve, 100); });
+      await Promise.race([write, wait]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

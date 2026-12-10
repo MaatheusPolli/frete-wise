@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { totalValueCents } from '../domain/package.js';
+import { regionOf } from '../domain/regions.js';
 
 const Cep = z.string().regex(/^\d{5}-?\d{3}$/, 'CEP inválido (use 00000-000 ou 00000000)');
-const Uf = z.string().length(2).toUpperCase().optional();
+const Uf = z.string().toUpperCase().refine((uf) => regionOf(uf) !== undefined, 'UF inválida').optional();
 
 export const ItemSchema = z.object({
   weightGrams: z.number().int().nonnegative().max(1_000_000),
@@ -15,7 +17,10 @@ export const ItemSchema = z.object({
 export const QuoteBodySchema = z.object({
   origin: z.object({ cep: Cep, uf: Uf }),
   destination: z.object({ cep: Cep, uf: Uf }),
-  items: z.array(ItemSchema).min(1).max(100),
+  items: z.array(ItemSchema).min(1).max(100).refine(
+    (items) => totalValueCents(items) <= 1_000_000_000_000,
+    'Valor declarado total acima do limite de R$ 10 bilhões',
+  ),
 });
 
 const MoneySchema = z.number().int();
@@ -48,11 +53,12 @@ export const PartySchema = z.object({
   city: z.string().trim().min(1).max(80),
 });
 
-export const ContractBodySchema = QuoteBodySchema.extend({
+export const ContractBodySchema = QuoteBodySchema.safeExtend({
   providerId: z.string().min(1),
   service: z.string().min(1),
   sender: PartySchema,
   recipient: PartySchema,
+  expectedPrice: MoneySchema.nonnegative().optional(),
 });
 
 const AddressOut = z.object({ cep: z.string(), uf: z.string().optional(), city: z.string().optional() });
@@ -101,3 +107,4 @@ export const QuotationRecordSchema = z.object({
   durationMs: z.number().int(),
   createdAt: z.string(),
 });
+export const QuotationDetailSchema = QuotationRecordSchema.extend({ draft: QuoteBodySchema });

@@ -16,9 +16,13 @@ export const enviosRoutes =
   async (app) => {
     app.post(
       '/envios',
-      { schema: { body: ContractBodySchema, response: { 201: ShipmentResponseSchema } } },
+      { schema: {
+        body: ContractBodySchema,
+        headers: z.object({ 'idempotency-key': z.string().regex(/^[A-Za-z0-9._-]{16,128}$/).optional() }),
+        response: { 201: ShipmentResponseSchema },
+      } },
       async (req, reply) => {
-        const shipment = await service.contract({ ...req.body, correlationId: req.id });
+        const shipment = await service.contract({ ...req.body, correlationId: req.id }, req.headers['idempotency-key']);
         req.log.info({ trackingCode: shipment.trackingCode, providerId: shipment.providerId }, 'frete contratado');
         return reply.code(201).send(present(shipment));
       },

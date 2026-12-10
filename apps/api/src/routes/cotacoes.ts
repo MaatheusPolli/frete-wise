@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { NotFoundError } from '../domain/errors.js';
 import type { QuotationStore } from '../infra/quotation-store.js';
 import type { QuotationService } from '../services/quotation.service.js';
-import { PageQuerySchema, QuotationRecordSchema, QuoteBodySchema, QuoteResponseSchema } from './schemas.js';
+import { PageQuerySchema, QuotationDetailSchema, QuotationRecordSchema, QuoteBodySchema, QuoteResponseSchema } from './schemas.js';
 
 export const cotacoesRoutes =
   (service: QuotationService, history: QuotationStore): FastifyPluginAsyncZod =>
@@ -30,7 +30,7 @@ export const cotacoesRoutes =
 
     app.get(
       '/cotacoes/:correlationId',
-      { schema: { params: z.object({ correlationId: z.string().min(1).max(100) }), response: { 200: QuotationRecordSchema } } },
+      { schema: { params: z.object({ correlationId: z.string().min(1).max(100) }), response: { 200: QuotationDetailSchema } } },
       async (req) => {
         const rec = await history.get(req.params.correlationId);
         if (!rec) throw new NotFoundError(`Cotação ${req.params.correlationId} não encontrada`);
