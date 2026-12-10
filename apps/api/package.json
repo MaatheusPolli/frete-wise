@@ -4,21 +4,21 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/server.ts",
+    "dev": "tsx watch --env-file-if-exists=../../.env src/server.ts",
     "build": "tsc -p tsconfig.build.json",
-    "start": "node dist/server.js",
+    "start": "node --env-file-if-exists=../../.env dist/server.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "coverage": "vitest run --coverage",
-    "load": "tsx tests/load/load.ts"
+    "load": "pnpm build && node tests/load/load.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.8",
-    "fastify": "^5.12.5",
+    "fastify": "^5.12.6",
     "fastify-type-provider-zod": "^7.0.0",
     "ioredis": "^6.0.0",
     "pg": "^8.23.0",
-    "zod": "^4.6.5"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/node": "^26.6.3",
