@@ -23,7 +23,7 @@ export class ProviderError extends DomainError {
 }
 
 export class TimeoutError extends ProviderError {
-  constructor(providerId: string, ms: number) {
+  constructor(providerId: string, ms: number, readonly budgetLimited = false, readonly cancelled = false) {
     super(providerId, `Timeout após ${ms}ms`, 'TIMEOUT');
   }
 }

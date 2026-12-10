@@ -9,6 +9,7 @@ import { healthRoutes } from './routes/health.js';
 import { provedoresRoutes } from './routes/provedores.js';
 import { enviosRoutes } from './routes/envios.js';
 import { DomainError } from './domain/errors.js';
+import { PriceChangedError } from './services/shipment.service.js';
 
 export async function buildApp(
   config: Config,
@@ -16,8 +17,11 @@ export async function buildApp(
 ): Promise<{ app: FastifyInstance; container: Container }> {
   const app = Fastify({
     logger: loggerOptions(config.LOG_LEVEL, config.NODE_ENV === 'development', overrides.logStream),
-    requestIdHeader: 'x-correlation-id',
-    genReqId: () => randomUUID(),
+    requestIdHeader: false,
+    genReqId: (req) => {
+      const id = req.headers['x-correlation-id'];
+      return typeof id === 'string' && /^[A-Za-z0-9._-]{1,100}$/.test(id) ? id : randomUUID();
+    },
     // Todo log de requisição usa `correlationId` (em vez do `reqId` padrão do Fastify).
     childLoggerFactory: (logger, bindings, opts) => {
       const { reqId, ...rest } = bindings as { reqId?: string };
@@ -30,11 +34,12 @@ export async function buildApp(
   app.addHook('onSend', async (req, reply) => {
     reply.header('x-correlation-id', req.id);
     reply.header('access-control-allow-origin', config.CORS_ORIGIN);
+    reply.header('cache-control', 'no-store');
   });
   app.options('*', async (_req, reply) => {
     reply
       .header('access-control-allow-methods', 'GET,POST,OPTIONS')
-      .header('access-control-allow-headers', 'content-type,x-correlation-id')
+      .header('access-control-allow-headers', 'content-type,x-correlation-id,idempotency-key')
       .code(204)
       .send();
   });
@@ -47,8 +52,12 @@ export async function buildApp(
         issues: err.validation.map((v) => ({ path: v.instancePath, message: v.message })),
       });
     }
+    if (err instanceof PriceChangedError) {
+      return reply.code(409).send({ error: err.code, message: err.message, offer: err.offer, correlationId: req.id });
+    }
     if (err instanceof DomainError) {
-      const status = err.code === 'NOT_FOUND' ? 404 : err.code === 'OFFER_UNAVAILABLE' ? 422 : 400;
+      const status = err.code === 'NOT_FOUND' ? 404 : err.code === 'OFFER_UNAVAILABLE' ? 422
+        : err.code === 'IDEMPOTENCY_CONFLICT' ? 409 : 400;
       return reply.code(status).send({ error: err.code, message: err.message, correlationId: req.id });
     }
     const status = (err as { statusCode?: number }).statusCode ?? 500;

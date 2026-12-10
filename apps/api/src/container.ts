@@ -63,7 +63,8 @@ export async function buildContainer(config: Config, logger: Logger, overrides: 
     rules: overrides.rules ?? defaultRules(config.FREE_SHIPPING_THRESHOLD_CENTS),
     cache,
     cacheTtlMs: config.CACHE_TTL_MS,
-    cepResolver: overrides.cepResolver ?? new ViaCepResolver(config.CEP_API_URL, config.CEP_TIMEOUT_MS),
+    quoteBudgetMs: config.QUOTE_BUDGET_MS,
+    cepResolver: overrides.cepResolver ?? new ViaCepResolver(config.CEP_API_URL, Math.min(config.CEP_TIMEOUT_MS, config.QUOTE_BUDGET_MS)),
     logger,
     history: quotationStore,
   });

@@ -3,9 +3,10 @@ import { z } from 'zod';
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
-  HOST: z.string().default('0.0.0.0'),
+  HOST: z.string().default('127.0.0.1'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   PROVIDER_TIMEOUT_MS: z.coerce.number().int().positive().default(3000),
+  QUOTE_BUDGET_MS: z.coerce.number().int().min(1).max(2_147_483_647).default(3100),
   BREAKER_FAILURE_THRESHOLD: z.coerce.number().int().positive().default(5),
   BREAKER_RESET_MS: z.coerce.number().int().positive().default(30_000),
   CACHE_TTL_MS: z.coerce.number().int().nonnegative().default(300_000),
