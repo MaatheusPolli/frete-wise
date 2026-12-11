@@ -45,3 +45,6 @@ Thumbs.db
 coverage/
 docs/post-linkedin.md
 pgdata/
+
+# Documentação interna: não versionar
+docs/
